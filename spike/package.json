@@ -21,7 +21,8 @@
     "prior-verify": "node src/prior-verify.mjs",
     "thumb": "node src/thumb-verify.mjs",
     "raw-thumb": "node src/raw-thumb-verify.mjs",
-    "sidecar": "node src/sidecar-update.mjs"
+    "sidecar": "node src/sidecar-update.mjs",
+    "warnings": "node src/warning-write.mjs"
   },
   "dependencies": {
     "@uswriting/exiftool": "latest",

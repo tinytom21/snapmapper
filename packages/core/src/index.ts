@@ -12,6 +12,7 @@ export * from './raw.ts';
 export * from './prior-location.ts';
 export * from './xmp-sidecar.ts';
 export * from './exiftool-wasm.ts';
+export * from './runner-backend.ts';
 export * from './session.ts';
 export * from './clock-sync.ts';
 export * from './verify-write.ts';

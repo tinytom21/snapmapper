@@ -373,3 +373,99 @@ describe('reading tags and the thumbnail in one invocation', () => {
     assert.equal(tags['EXIF:Make'], 'SONY');
   });
 });
+
+describe('repairs ExifTool made', () => {
+  const REPAIRS = [
+    'Warning: [minor] Entries in ExifIFD were out of sequence. Fixed.',
+    'Warning: [minor] Entries in IFD0 were out of sequence. Fixed.',
+    'Warning: [minor] Fixed incorrect URI for xmlns:MicrosoftPhoto',
+  ];
+
+  for (const repair of REPAIRS) {
+    it(`saves despite "${repair}", and reports it without the sandbox path`, async () => {
+      const result = await writeMetadataSpliced(
+        fakeBackend({ message: `${repair} - /0_made-up.jpg\n` }),
+        buildJpeg(), 'made-up.jpg', {},
+      );
+      assert.deepEqual(result.warnings, [repair]);
+    });
+  }
+
+  it('is not excused by a filename or by extra words', () => {
+    for (const line of [
+      'Warning: [minor] Entries in IFD0 were out of sequence. Fixed. Also truncated',
+      'Warning: [minor] Entries in IFD0 were out of sequence',
+      'Error: [minor] Fixed incorrect URI for xmlns:dc',
+    ]) {
+      assert.equal(classify(line).fatal.length, 1, line);
+    }
+    // The other way round: a repair on a file whose name would match a fatal pattern.
+    assert.equal(classify(`${REPAIRS[0]} - /corrupt.jpg`).fatal.length, 0);
+  });
+
+  it('still refuses a second, unknown warning beside a repair', async () => {
+    await assert.rejects(
+      writeMetadataSpliced(
+        fakeBackend({ message: `${REPAIRS[0]}\nWarning: something nobody has seen` }),
+        buildJpeg(), 'x.jpg', {},
+      ),
+      /something nobody has seen/,
+    );
+  });
+
+  it('keeps maker-note warnings fatal', () => {
+    for (const line of [
+      'Warning: [minor] Possibly incorrect maker notes offsets (fix by 12?) - /x.jpg',
+      'Warning: [minor] Maker notes could not be parsed - /x.jpg',
+      'Warning: [minor] Unrecognized MakerNotes',
+    ]) {
+      assert.equal(classify(line).fatal.length, 1, line);
+    }
+  });
+
+  it('ignores every tally of work done, and none of work that failed', () => {
+    const tallies = [
+      '    1 image files created', '    1 image files updated', '    1 image files unchanged',
+      '    1 image files copied', '    1 output files created', '    1 directories scanned',
+    ].join('\n');
+    assert.deepEqual(classify(tallies), { benign: [], fatal: [] });
+    assert.equal(classify("    1 files weren't updated due to errors").fatal.length, 1);
+  });
+});
+
+describe('a failed exit', () => {
+  function exiting(exitCode: number, message?: string): MetadataBackend {
+    return {
+      ...fakeBackend(),
+      async write() {
+        return { ok: false, data: buildJpeg(32), message, exitCode };
+      },
+    };
+  }
+
+  it('refuses the write even though bytes came back', async () => {
+    await assert.rejects(
+      writeMetadataSpliced(exiting(1), buildJpeg(), 'x.jpg', {}), /exit code 1/,
+    );
+  });
+
+  const CASES = [
+    ['Error: Error reading ThumbnailImage data in IFD1 - /x.jpg', 1, /built-in thumbnail is damaged/],
+    ['Warning: Truncated PreviewIFD directory. IFD dropped. - /x.jpg', 0, /built-in preview image is damaged/],
+  ] as const;
+
+  for (const [raw, exitCode, plain] of CASES) {
+    it(`puts "${raw}" in plain words and keeps the original text`, async () => {
+      await assert.rejects(
+        writeMetadataSpliced(exiting(exitCode, raw), buildJpeg(), 'x.jpg', {}),
+        (error: unknown) => {
+          assert.ok(error instanceof MetadataWriteError);
+          assert.match(error.message, plain);
+          assert.match(error.message, /hasn't been changed/);
+          assert.equal(error.detail, raw);
+          return true;
+        },
+      );
+    });
+  }
+});

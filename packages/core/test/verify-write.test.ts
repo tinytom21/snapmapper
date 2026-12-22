@@ -193,8 +193,53 @@ describe('the read used for verification', () => {
     assert.ok(!VERIFY_ARGS.includes('-fast2'));
     // -a is needed for more than one warning, -u to see unknown tags.
     assert.ok(VERIFY_ARGS.includes('-a'));
-    assert.ok(VERIFY_ARGS.includes('-G'));
+    // -G0:4, because -G alone hides every warning after the first in JSON output.
+    assert.ok(VERIFY_ARGS.includes('-G0:4'));
     // -G0:1 would emit EXIF:GPS:GPSLatitudeRef and break every lookup above.
     assert.ok(!VERIFY_ARGS.includes('-G0:1'));
+  });
+});
+
+describe('warnings the photograph already had', () => {
+  const GREENWICH = { latitude: 51.4778, longitude: -0.0015 };
+  const UNRECOGNISED = '[minor] Unrecognized MakerNotes';
+  const OFFSETS = '[minor] Possibly incorrect maker notes offsets (fix by 12?)';
+
+  function written(...warnings: string[]) {
+    const tags: Record<string, string | number> = {
+      'Composite:GPSLatitude': GREENWICH.latitude,
+      'Composite:GPSLongitude': GREENWICH.longitude,
+    };
+    warnings.forEach((warning, index) => {
+      tags[index === 0 ? 'ExifTool:Warning' : `ExifTool:Copy${index}:Warning`] = warning;
+    });
+    return tags;
+  }
+
+  it('passes a structural warning that was there before, and still lists it', () => {
+    const result = verifyWrittenLocation(written(UNRECOGNISED), GREENWICH, [UNRECOGNISED]);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.warnings, [UNRECOGNISED]);
+  });
+
+  it('fails a structural warning that the write introduced', () => {
+    assert.equal(verifyWrittenLocation(written(OFFSETS), GREENWICH, []).ok, false);
+  });
+
+  it('catches a new warning listed second, behind an old one', () => {
+    const result = verifyWrittenLocation(
+      written(UNRECOGNISED, OFFSETS), GREENWICH, [UNRECOGNISED],
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.problems.length, 1);
+    assert.match(result.problems[0] as string, /incorrect maker notes/);
+  });
+
+  it('counts repeats, so one more of the same warning is new', () => {
+    const once = [UNRECOGNISED];
+    const twice = `${UNRECOGNISED} [x2]`;
+    assert.equal(verifyWrittenLocation(written(twice), GREENWICH, once).ok, false);
+    assert.equal(verifyWrittenLocation(written(twice), GREENWICH, [twice]).ok, true);
+    assert.equal(verifyWrittenLocation(written(...once), GREENWICH, [twice]).ok, true);
   });
 });

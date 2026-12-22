@@ -21,11 +21,11 @@
  *
  * ## What it deliberately does not do
  *
- * It does not compare against the original file. That would need the original bytes kept in
- * memory for every photo in a batch, and the thorough version of that comparison — 184
- * checks including preview resolution and byte drift — belongs in
- * `spike/src/splice-write.mjs`, run against a native ExifTool. This is the fast check that
- * can afford to run on every save, not a replacement for that one.
+ * It does not compare the file against the original tag by tag. The thorough version of that —
+ * 184 checks including preview resolution and byte drift — belongs in
+ * `spike/src/splice-write.mjs`, run against a native ExifTool. The one thing taken from the
+ * original is its warnings, and only when the written file has a structural one: some cameras
+ * write files that carry such a warning from the start, and it is not damage done here.
  */
 
 import type { Coordinates } from './gps.ts';
@@ -49,6 +49,11 @@ export const VERIFY_TAGS: readonly string[] = [
 /**
  * Arguments for a verification read.
  *
+ * `-G0:4`, not `-G`. In JSON output ExifTool drops a second tag of the same name in the same
+ * group, so `-G -a` reports only the *first* warning — a harmless old one would hide a new
+ * maker-note one behind it. Family 4 names the copies (`ExifTool:Copy1:Warning`) and leaves the
+ * first of each tag under its ordinary key. Measured against 13.42 and native 13.50.
+ *
  * Note the absence of `-fast2`, which every other read here uses. `-fast2` stops before
  * parsing maker notes, and so never produces the maker-note warning that is the main reason
  * this check exists — measured: a corrupted file reports nothing under `-fast2` and
@@ -56,7 +61,7 @@ export const VERIFY_TAGS: readonly string[] = [
  * against a ~100KB header stub rather than the whole photograph, the fuller parse is
  * affordable.
  */
-export const VERIFY_ARGS: readonly string[] = ['-json', '-n', '-G', '-a', '-u'];
+export const VERIFY_ARGS: readonly string[] = ['-json', '-n', '-G0:4', '-a', '-u'];
 
 /**
  * How far a coordinate may drift and still count as correct.
@@ -91,17 +96,25 @@ export interface WriteVerification {
  */
 export type ExpectedLocation = Coordinates | null | 'unchanged';
 
+/**
+ * `originalWarnings` are those the file already had. A structural warning fails the check only if
+ * it appears more often now than it did then; old ones are still listed in `warnings`.
+ */
 export function verifyWrittenLocation(
   tags: TagValues,
   expected: ExpectedLocation,
+  originalWarnings: readonly string[] = [],
 ): WriteVerification {
   const problems: string[] = [];
   const warnings = collectWarnings(tags);
 
   // Any warning at all is worth reporting, but only structural ones fail the write: a file
   // whose maker notes no longer add up is damaged, whatever its coordinates say.
-  for (const warning of warnings) {
-    if (isStructural(warning)) problems.push(`ExifTool reports: ${warning}`);
+  const before = countWarnings(originalWarnings);
+  for (const [warning, count] of countWarnings(warnings)) {
+    if (isStructuralWarning(warning) && count > (before.get(warning) ?? 0)) {
+      problems.push(`ExifTool reports: ${warning}`);
+    }
   }
 
   const latitude = numberOf(tags['Composite:GPSLatitude']);
@@ -165,18 +178,29 @@ const STRUCTURAL_WARNINGS: readonly RegExp[] = [
   /invalid (ifd|exif|tiff)/i,
 ];
 
-function isStructural(warning: string): boolean {
+export function isStructuralWarning(warning: string): boolean {
   return STRUCTURAL_WARNINGS.some((pattern) => pattern.test(warning));
+}
+
+/** How many times each warning occurred. ExifTool folds repeats into a `[x2]` suffix. */
+function countWarnings(warnings: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const warning of warnings) {
+    const repeated = /^(.*) \[x(\d+)\]$/.exec(warning);
+    const text = repeated?.[1] ?? warning;
+    counts.set(text, (counts.get(text) ?? 0) + Number(repeated?.[2] ?? 1));
+  }
+  return counts;
 }
 
 /**
  * Every warning in the output.
  *
- * ExifTool reports these as `ExifTool:Warning`, and with `-a` a file with several produces
- * numbered variants like `ExifTool:Warning (1)`, so this matches on the prefix rather than
- * an exact key.
+ * ExifTool reports these as `ExifTool:Warning`, and the second and later ones as
+ * `ExifTool:Copy1:Warning` under `-G0:4`, so this matches on the tag name at the end of the key
+ * rather than on an exact key.
  */
-function collectWarnings(tags: TagValues): string[] {
+export function collectWarnings(tags: TagValues): string[] {
   const warnings: string[] = [];
 
   for (const [key, value] of Object.entries(tags)) {

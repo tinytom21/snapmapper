@@ -98,6 +98,7 @@ interface FakeBackendOptions {
 }
 
 function fakeBackend(options: FakeBackendOptions = {}): MetadataBackend {
+  let verifications = 0;
   return {
     async write(input) {
       if (options.failFor?.includes(input.name)) {
@@ -131,7 +132,11 @@ function fakeBackend(options: FakeBackendOptions = {}): MetadataBackend {
         tags['EXIF:GPSLatitudeRef'] = coords.latitude < 0 ? 'S' : 'N';
         tags['EXIF:GPSLongitudeRef'] = coords.longitude < 0 ? 'W' : 'E';
       }
-      if (options.readWarning) tags['ExifTool:Warning'] = options.readWarning;
+      // Only the first read, of the written file, warns. A second is of the original, and a
+      // warning there too would mean the write had not caused it.
+      if (options.readWarning && verifications++ === 0) {
+        tags['ExifTool:Warning'] = options.readWarning;
+      }
 
       return { ok: true, data: JSON.stringify([tags]), message: undefined };
     },

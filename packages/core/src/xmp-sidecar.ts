@@ -178,7 +178,8 @@ export async function updateXmpSidecar(
 ): Promise<{ bytes: Uint8Array; warnings: readonly string[] }> {
   const result = await runner.run(
     [{ name: 'existing.xmp', bytes: existing }],
-    ['-n', ...Object.entries(tags).map(([tag, value]) => `-${tag}=${value}`), '-o', OUTPUT_PATH],
+    // `-a`, or only the first warning is printed and a dropped empty list could hide a real one.
+    ['-n', '-a', ...Object.entries(tags).map(([tag, value]) => `-${tag}=${value}`), '-o', OUTPUT_PATH],
     [OUTPUT_PATH],
   );
 

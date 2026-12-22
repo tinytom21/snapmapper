@@ -60,6 +60,11 @@ export interface BackendResult<T = Uint8Array> {
   readonly data: T | undefined;
   /** ExifTool's stderr. May contain warnings even on success. */
   readonly message: string | undefined;
+  /**
+   * ExifTool's exit code, from a backend that knows it. Non-zero refuses the write even when bytes
+   * came back: a failed write still leaves a 2-byte output file behind.
+   */
+  readonly exitCode?: number | undefined;
 }
 
 export class MetadataWriteError extends Error {
@@ -97,6 +102,37 @@ export interface WriteResult {
 const BENIGN_PATTERNS: readonly RegExp[] = [
   /error setting file time/i,
   /\bminor\b.*file (modification|access|creation) date/i,
+];
+
+/**
+ * Warnings that report a repair ExifTool made, with nothing lost. Measured on real camera files.
+ *
+ * Anchored at both ends and checked *before* the fatal patterns, so they excuse exactly these
+ * messages and nothing that merely resembles them. The trailing ` - /path` is ExifTool naming the
+ * file in its own sandbox, and is left out of what gets shown.
+ */
+const REPAIRED_PATTERNS: readonly RegExp[] = [
+  /^(Warning: \[minor\] Entries in \S+ were out of sequence\. Fixed\.(?: \[x\d+\])?)(?: - \/.*)?$/,
+  /^(Warning: \[minor\] Fixed incorrect URI for xmlns:\S+(?: \[x\d+\])?)(?: - \/.*)?$/,
+];
+
+/**
+ * Damage that is known to make a photograph unsaveable, said in words its owner can use.
+ *
+ * Both stay refused. ExifTool can only write the first kind by failing, and the second by
+ * dropping the preview's directory.
+ */
+const UNSAVEABLE: readonly (readonly [RegExp, string])[] = [
+  [
+    /Error reading ThumbnailImage data in IFD1/,
+    "This photo's built-in thumbnail is damaged, so the location can't be saved inside it. "
+    + "The photo hasn't been changed.",
+  ],
+  [
+    /Truncated PreviewIFD directory/,
+    "This photo's built-in preview image is damaged, so the location can't be saved inside it. "
+    + "The photo hasn't been changed.",
+  ],
 ];
 
 /**
@@ -145,6 +181,12 @@ export async function writeMetadataSpliced(
   });
 
   const warnings = classify(result.message);
+  const failedExit = result.exitCode !== undefined && result.exitCode !== 0;
+
+  if (warnings.fatal.length > 0 || failedExit || !result.data) {
+    const known = UNSAVEABLE.find(([pattern]) => pattern.test(result.message ?? ''));
+    if (known) throw new MetadataWriteError(known[1], result.message);
+  }
 
   if (!result.ok && warnings.fatal.length === 0 && !result.data) {
     throw new MetadataWriteError('ExifTool did not return a file', result.message);
@@ -153,6 +195,11 @@ export async function writeMetadataSpliced(
     throw new MetadataWriteError(
       `ExifTool reported a problem with the metadata: ${warnings.fatal.join('; ')}`,
       result.message,
+    );
+  }
+  if (failedExit) {
+    throw new MetadataWriteError(
+      `ExifTool failed (exit code ${result.exitCode})`, result.message,
     );
   }
   if (!result.data || result.data.byteLength === 0) {
@@ -191,8 +238,15 @@ export function classify(message: string | undefined): {
     const line = rawLine.trim();
     if (line === '') continue;
 
-    // ExifTool's own success line.
-    if (/^\s*\d+ image files? (updated|created)\s*$/i.test(line)) continue;
+    // ExifTool's own tallies of what it did. "weren't updated due to errors" and the like are
+    // deliberately not here.
+    if (/^\d+ (image files? (updated|created|unchanged|copied|moved|read)|output files? created|director(y|ies) (scanned|created))$/i.test(line)) continue;
+
+    const repaired = REPAIRED_PATTERNS.map((pattern) => pattern.exec(line)).find(Boolean);
+    if (repaired) {
+      benign.push(repaired[1] as string);
+      continue;
+    }
 
     if (FATAL_PATTERNS.some((pattern) => pattern.test(line))) {
       fatal.push(line);

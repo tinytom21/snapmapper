@@ -23,8 +23,11 @@ import {
   buildSidecarPlaceTags,
   buildSidecarTags,
   appendedSidecarName,
+  collectWarnings,
+  createRunnerBackend,
   instantOf,
   isRawFile,
+  isStructuralWarning,
   pendingPhotos,
   readTags,
   sidecarName,
@@ -222,7 +225,10 @@ async function writeOne(
     Object.assign(tags, place === null ? buildClearPlaceTags() : buildPlaceTags(place));
   }
 
-  const written = await writeMetadataSpliced(backend, original, entry.ref.name, tags);
+  // Through the runner when there is one, because the wrapper discards a good file over any
+  // warning at all.
+  const writer = runner ? createRunnerBackend(runner, backend) : backend;
+  const written = await writeMetadataSpliced(writer, original, entry.ref.name, tags);
 
   const onDisk = await store.writeAtomic(entry.ref, written.bytes);
 
@@ -238,7 +244,9 @@ async function writeOne(
      * *absent*, so a geocode-only write would fail verification for leaving them alone.
      */
     verification: verify
-      ? await verifyOne(entry, onDisk, backend, staged === undefined ? 'unchanged' : staged)
+      ? await verifyOne(
+        entry, onDisk, backend, staged === undefined ? 'unchanged' : staged, original,
+      )
       : undefined,
   };
 }
@@ -426,35 +434,51 @@ async function verifyOne(
   onDisk: WrittenFile,
   backend: MetadataBackend,
   expected: ExpectedLocation,
+  original: Uint8Array,
 ): Promise<WriteVerification> {
-  const after = await onDisk.read();
+  const after = await readForVerification(backend, await onDisk.read(), entry.ref.name);
+  if ('problem' in after) return { ok: false, problems: [after.problem], warnings: [] };
 
+  const verification = verifyWrittenLocation(after.tags, expected);
+  // The original is read only when there is a structural warning to explain, so an ordinary save
+  // costs nothing extra.
+  if (!verification.warnings.some(isStructuralWarning)) return verification;
+
+  // If it cannot be read there is nothing to excuse the warning with, and the failure stands.
+  const before = await readForVerification(backend, original, entry.ref.name)
+    .catch(() => undefined);
+  if (before === undefined || 'problem' in before) return verification;
+
+  return verifyWrittenLocation(after.tags, expected, collectWarnings(before.tags));
+}
+
+async function readForVerification(
+  backend: MetadataBackend,
+  bytes: Uint8Array,
+  name: string,
+): Promise<{ tags: Record<string, string | number | undefined> } | { problem: string }> {
   // Only the metadata is needed, so this reads a ~100KB stub rather than pushing the whole
   // photograph back through ExifTool.
   const result = await backend.read({
-    bytes: headerOnly(after),
-    name: entry.ref.name,
+    bytes: headerOnly(bytes),
+    name,
     args: [...VERIFY_ARGS, ...VERIFY_TAGS.map((tag) => '-' + tag)],
   });
 
   if (!result.data) {
-    return {
-      ok: false,
-      problems: ['could not read the file back: ' + (result.message ?? 'no output')],
-      warnings: [],
-    };
+    return { problem: 'could not read the file back: ' + (result.message ?? 'no output') };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.data);
   } catch {
-    return { ok: false, problems: ['the file did not read back as valid metadata'], warnings: [] };
+    return { problem: 'the file did not read back as valid metadata' };
   }
 
   if (!Array.isArray(parsed) || typeof parsed[0] !== 'object' || parsed[0] === null) {
-    return { ok: false, problems: ['no metadata could be read back from the file'], warnings: [] };
+    return { problem: 'no metadata could be read back from the file' };
   }
 
-  return verifyWrittenLocation(parsed[0] as Record<string, string | number | undefined>, expected);
+  return { tags: parsed[0] as Record<string, string | number | undefined> };
 }

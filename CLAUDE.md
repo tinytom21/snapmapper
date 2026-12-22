@@ -1352,6 +1352,32 @@ Two details that are easy to undo by accident:
   stops before parsing maker notes. Pinned by a test.
 - **A clear is verified as an absence.** Otherwise a clear that silently did nothing passes.
 
+- **Only a *new* structural warning fails the check.** Some cameras write files that carry one from
+  the start. When the read-back shows one, the original's warnings are read and compared; an
+  ordinary save never pays for that read, and if the original cannot be read the failure stands.
+- **`-G0:4`, not `-G`.** In JSON output ExifTool drops a second tag with the same name and group, so
+  `-G -a` reports only the *first* warning, and an old harmless one would hide new damage behind it.
+  Measured on 13.42 and 13.50; family 4 leaves the ordinary keys alone.
+
+### A warning is not a failure, and the wrapper cannot tell
+
+`@uswriting/exiftool` throws the output away over *any* stderr, even at exit code 0, so files
+ExifTool had merely repaired could not be saved. `runner-backend.ts` writes JPEGs through the batch
+runner, which hands back the bytes, the stderr and the exit code together; clean files come out
+byte-identical to the wrapper's. `npm run warnings --workspace spike` — 28 checks.
+
+- **Exactly two messages are excused**: `Entries in X were out of sequence. Fixed.` and
+  `Fixed incorrect URI for xmlns:`. Anything unrecognised is still fatal. Never use `-m` instead:
+  it would also silence the maker-note warning.
+- **Exit code 0 is required.** A failed write still leaves a 2-byte output file.
+- **Writes pass `-a`**, because without it only the first warning is printed and a harmless repair
+  hides a maker-note complaint.
+- **Still refused, deliberately:** a truncated `PreviewIFD`, a damaged thumbnail, and
+  `[minor] Maker notes could not be parsed`. The last comes with writing coordinates to a file whose
+  maker notes ExifTool does not recognise, and has been seen on a doctored copy only.
+- **Known bug: a non-ASCII place name cannot be saved into a JPEG.** The IPTC half raises
+  `Missing charset Latin` in the WASM build. Sidecars are XMP only and are unaffected.
+
 A failure is reported as *written but not verified*, not as a plain failure — the bytes are on
 disk, and implying otherwise would be worse than saying nothing.
 
