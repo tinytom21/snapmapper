@@ -22,6 +22,7 @@ import {
   createWasmBackend, readThumbnail,
 } from '@snapmapper/core';
 
+import { patchZeroperl } from './patch-zeroperl.mjs';
 import { isMain, listFixtures, note, section } from './support.mjs';
 
 export async function verifyThumbnails() {
@@ -33,6 +34,8 @@ export async function verifyThumbnails() {
     return;
   }
 
+  // Must precede the import: without it a checkout path containing a space cannot load the WASM.
+  await patchZeroperl();
   const wasm = await import('@uswriting/exiftool');
   const backend = createWasmBackend(wasm);
 
@@ -86,6 +89,8 @@ export async function verifyThumbnails() {
     try {
       theirs = await readThumbnail(backend, whole, name);
     } catch (error) {
+      // Said out loud: a swallowed error here once read as "ExifTool found no thumbnail".
+      console.log(`  ExifTool failed on ${name}: ${error.message}`);
       theirs = undefined;
     }
     toolMs += performance.now() - toolStarted;

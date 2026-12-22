@@ -169,7 +169,8 @@ deploy secrets — the workflow uses the token GitHub gives it.
   `%LOCALAPPDATA%\Programs\ExifTool\exiftool.exe` unconditionally, which on Linux resolves to a
   relative path that does not exist. `exifToolPath()` in `spike/src/support.mjs` now uses `EXIFTOOL`,
   then the Windows install on Windows, then `exiftool` on PATH. Re-verified on Windows after the
-  change; **not yet run on Linux** — step 4 is that check.
+  change, and **on Linux on 2026-12-22** (Node 24.24.0, native ExifTool 13.50): every script in the
+  table above passes.
 - **`.claude/settings.local.json` is Windows-specific** — permission rules naming `C:/Users/...`
   paths and `taskkill`. Harmless on Linux, just dead. Prune it if it is in the way.
 - **GeoSetter does not exist on Linux.** It was installed on the Windows PC as a reference for

@@ -167,7 +167,7 @@ and anything declined falls back to ExifTool. The worst case for an untested for
 already had.
 
 **The saving, measured on the phone afterwards:** 880 photographs from the mixed card, **0 by
-ExifTool**, 881 reads, 120.6 ms each against 137.7 the run before. The card's own ARWs settled at an
+ExifTool**, 881 reads, 120.6 ms each against 139.3 the run before. The card's own ARWs settled at an
 80KB window, not the fixture's 144KB — a second camera layout on the very first real card, which is
 what the per-card tuning is for. The felt gain is larger than the timing line: the 250 ms breather
 after every ExifTool batch no longer fires, ~14 s on that run alone.
