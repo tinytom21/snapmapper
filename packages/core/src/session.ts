@@ -627,7 +627,8 @@ export interface ConflictResolution {
  * The two answers are deliberately not symmetrical, because the disk is not symmetrical:
  *
  *   - **`copy`** — the earlier placement wins. It goes into `existing` and nothing is staged,
- *     because that is exactly what the file in `geotagged/` already says. No work to do.
+ *     because that is exactly what the file in `geotagged/` already says. No work to do — except
+ *     when `stagePrior` says a save is still needed for the disk to agree with the answer.
  *   - **`original`** — the camera's own fix wins, and the copy on disk is therefore *wrong*. So
  *     this stages an edit, and the next save rewrites the copy to agree. Leaving it unstaged would
  *     look tidier and be a trap: the disagreement would still be on disk, the same question would
@@ -648,7 +649,8 @@ export function resolvePriorConflicts(
 
   for (const { conflict, choice } of resolutions) {
     if (choice === 'copy') {
-      adopted.set(conflict.name, conflict.prior.coordinates);
+      if (conflict.stagePrior) edits.set(conflict.name, conflict.prior.coordinates);
+      else adopted.set(conflict.name, conflict.prior.coordinates);
     } else {
       edits.set(conflict.name, conflict.original);
     }

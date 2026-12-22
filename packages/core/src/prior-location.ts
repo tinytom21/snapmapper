@@ -9,7 +9,8 @@
  * Two places, read two different ways, and the difference is not cosmetic:
  *
  *   - **JPEG** — the copy at `geotagged/<name>`, read through `Composite:GPSLatitude`.
- *   - **Raw** — the sidecar `<base>.xmp` beside the file, read through **`XMP:GPSLatitude`**. An
+ *     With no copy, a sidecar beside it (`<name>.xmp`, as darktable writes) is used instead.
+ *   - **Raw** — the sidecar `<base>.xmp` and/or `<name>.xmp` beside the file, read through **`XMP:GPSLatitude`**. An
  *     XMP has no `Composite:GPSLatitude`: there is nothing to compose it from, because the value
  *     *is* the XMP tag. Asking for Composite against a sidecar returns nothing at all, and the
  *     symptom is not an error — it is a raw photograph that quietly goes on looking unplaced.
@@ -36,6 +37,7 @@
  */
 
 import { distanceMetres, type Coordinates } from './gps.ts';
+import { isRawFile } from './raw.ts';
 import type { PhotoEntry } from './session.ts';
 
 /**
@@ -72,11 +74,22 @@ export type LocationChoice = 'original' | 'copy';
  */
 export interface LocationConflict {
   readonly name: string;
-  /** What is in the file itself. */
+  /** What is in the file itself — or, with `originalLocation`, in the first of two sidecars. */
   readonly original: Coordinates;
+  /** Set when the photograph has no location of its own and two sidecars disagree: which one. */
+  readonly originalLocation?: string;
   /** What an earlier session wrote. */
   readonly prior: PriorLocation;
   readonly metresApart: number;
+  /**
+   * True when choosing the prior still needs a save.
+   *
+   * Normally it does not, because the file a save would write already says so. Two cases differ: a
+   * raw file whose two sidecars disagree, where one of them is wrong whichever is chosen; and a
+   * JPEG placed only by a sidecar, which saving never writes. Unstaged, either would be asked
+   * again on every visit.
+   */
+  readonly stagePrior?: boolean;
 }
 
 /** The two piles: what can be adopted without asking, and what has to be put to the user. */
@@ -112,21 +125,37 @@ export function findPriorLocations(
   const adopt: PriorLocation[] = [];
   const conflicts: LocationConflict[] = [];
 
+  // A raw file can have two sidecars, one per naming convention, so priors arrive grouped by
+  // photograph. The first is the preferred one.
+  const grouped = new Map<string, PriorLocation[]>();
   for (const prior of priors) {
-    const entry = byName.get(prior.name);
+    const group = grouped.get(prior.name);
+    if (group) group.push(prior);
+    else grouped.set(prior.name, [prior]);
+  }
+
+  for (const [name, group] of grouped) {
+    const entry = byName.get(name);
     if (!entry || entry.error !== undefined) continue;
 
-    const original = entry.existing;
-    if (!original || samePlace(original, prior.coordinates)) {
-      adopt.push(prior);
-      continue;
-    }
+    const first = group[0] as PriorLocation;
+    const original = entry.existing ?? first.coordinates;
+    const other = group.find((prior) => !samePlace(original, prior.coordinates));
 
+    // Shown as placed even while two sidecars disagree: "Decide later" should leave it somewhere.
+    if (!entry.existing || !other) adopt.push(first);
+    if (!other) continue;
+
+    const sidecarsDisagree = group.some((p) => !samePlace(first.coordinates, p.coordinates));
     conflicts.push({
-      name: prior.name,
+      name,
       original,
-      prior,
-      metresApart: distanceMetres(original, prior.coordinates),
+      ...(entry.existing ? {} : { originalLocation: first.location }),
+      prior: other,
+      metresApart: distanceMetres(original, other.coordinates),
+      ...(sidecarsDisagree || (other.source === 'sidecar' && !isRawFile(name))
+        ? { stagePrior: true }
+        : {}),
     });
   }
 

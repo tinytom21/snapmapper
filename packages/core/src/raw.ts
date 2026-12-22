@@ -58,6 +58,16 @@ export function sidecarName(name: string): string {
 }
 
 /**
+ * The other convention: the whole filename, plus `.xmp`. `DSC01234.ARW` → `DSC01234.ARW.xmp`.
+ *
+ * Never *created* here — that choice was Lightroom's naming — but darktable, RawTherapee and
+ * digiKam write it, so one that already exists is read, and updated rather than contradicted.
+ */
+export function appendedSidecarName(name: string): string {
+  return name + SIDECAR_EXTENSION;
+}
+
+/**
  * Names in the same folder that would share this photograph's sidecar.
  *
  * The price of the Adobe convention: `DSC01234.ARW` and `DSC01234.JPG` are one frame shot in two

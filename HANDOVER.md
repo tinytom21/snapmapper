@@ -156,6 +156,7 @@ The spike scripts that need fixtures, and what they prove:
 | `npm run arw --workspace spike` | one ARW | reading raw metadata from a 1MB head |
 | `npm run prior-verify --workspace spike` | A6400 JPEGs | earlier sessions' copies and sidecars are read back — 15 checks |
 | `npm run xmp --workspace spike` | nothing | sidecars against native ExifTool — 10 checks |
+| `npm run sidecar --workspace spike` | nothing | saving raw keeps an existing sidecar's contents — 17 checks |
 
 Any real A6400 files will do; generic JPEGs will not, because the point is whether Sony MakerNotes
 survive.

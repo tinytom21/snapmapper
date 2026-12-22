@@ -424,7 +424,8 @@ export function previewConflicts(count = 3): void {
   conflictHost = host;
   conflictRoot = createRoot(host);
 
-  const names = ['DSC00119.JPG', 'DSC00120.JPG', 'DSC00121.JPG', 'DSC00516.ARW'];
+  // The last has two sidecars that disagree, which is worded differently from the rest.
+  const names = ['DSC00119.JPG', 'DSC00120.JPG', 'DSC00516.ARW', 'DSC00517.ARW'];
   const conflicts: LocationConflict[] = Array.from({ length: count }, (_, index) => {
     const name = names[index % names.length] as string;
     const original = { latitude: 51.4778, longitude: -0.0015 };
@@ -444,9 +445,11 @@ export function previewConflicts(count = 3): void {
         coordinates: prior,
         source: name.toLowerCase().endsWith('.arw') ? 'sidecar' : 'copy',
         location: name.toLowerCase().endsWith('.arw')
-          ? name.replace(/\.[^.]+$/, '.xmp')
+          ? index % names.length === 3 ? `${name}.xmp` : name.replace(/\.[^.]+$/, '.xmp')
           : `geotagged/${name}`,
       },
+      ...(index % names.length === 3
+        ? { originalLocation: name.replace(/\.[^.]+$/, '.xmp'), stagePrior: true } : {}),
       metresApart: distanceMetres(original, prior),
     };
   });

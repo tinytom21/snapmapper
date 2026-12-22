@@ -29,7 +29,7 @@
 
 import { useState } from 'react';
 
-import type { LocationChoice, LocationConflict } from '@snapmapper/core';
+import { isRawFile, type LocationChoice, type LocationConflict } from '@snapmapper/core';
 
 import { formatCoordinates, formatDistance } from './format-location.ts';
 
@@ -43,6 +43,15 @@ export interface ConflictPromptProps {
   readonly onDismiss: () => void;
 }
 
+/** What the next save will do about keeping the first of the two. */
+function consequence(conflict: LocationConflict): string {
+  if (conflict.prior.source === 'copy') return 'the copy will be rewritten on the next save';
+  if (conflict.originalLocation !== undefined) return 'both sidecars will match after the next save';
+  return isRawFile(conflict.name)
+    ? 'the sidecar will be updated on the next save'
+    : 'the sidecar will be left as it is';
+}
+
 export function ConflictPrompt({
   conflicts, thumbnails, onChoose, onDismiss,
 }: ConflictPromptProps) {
@@ -53,16 +62,17 @@ export function ConflictPrompt({
 
   const remaining = conflicts.length - 1;
   const thumbnail = thumbnails.get(conflict.name);
+  const prior = conflict.prior.source === 'sidecar' ? 'sidecar' : 'saved copy';
 
   return (
     <div className="conflict-backdrop" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
       <div className="conflict">
         <h2 id="conflict-title">Two locations for this photograph</h2>
         <p className="note">
-          {conflicts.length === 1
-            ? 'It was geotagged in an earlier session, and the copy disagrees with the file itself.'
-            : `${conflicts.length} photographs were geotagged in an earlier session, and the copies `
-              + 'disagree with the files themselves.'}
+          {conflict.originalLocation !== undefined
+            ? 'It has two sidecar files, and they disagree.'
+            : `Its ${prior} disagrees with the file itself.`}
+          {remaining > 0 && ` ${conflicts.length} photographs need an answer like this.`}
         </p>
 
         <div className="conflict-photo">
@@ -82,7 +92,7 @@ export function ConflictPrompt({
             className="feature stacked"
             onClick={() => onChoose('copy', applyToAll)}
           >
-            <span>Use the saved copy</span>
+            <span>Use {conflict.originalLocation !== undefined ? conflict.prior.location : `the ${prior}`}</span>
             <span className="sub">{formatCoordinates(conflict.prior.coordinates)}</span>
             <span className="sub">{conflict.prior.location}</span>
           </button>
@@ -92,10 +102,14 @@ export function ConflictPrompt({
             className="feature stacked"
             onClick={() => onChoose('original', applyToAll)}
           >
-            <span>Keep the original</span>
+            <span>
+              {conflict.originalLocation !== undefined
+                ? `Use ${conflict.originalLocation}`
+                : 'Keep the original'}
+            </span>
             <span className="sub">{formatCoordinates(conflict.original)}</span>
             {/* Said plainly, because it is the one answer that creates work. */}
-            <span className="sub">the copy will be rewritten on the next save</span>
+            <span className="sub">{consequence(conflict)}</span>
           </button>
         </div>
 

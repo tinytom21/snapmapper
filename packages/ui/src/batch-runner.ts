@@ -96,7 +96,8 @@ async function build(): Promise<BatchRunner | undefined> {
   }
 }
 
-class ZeroperlBatchRunner implements BatchRunner {
+/** Exported so the spikes can drive the real one under Node, where the virtual module is absent. */
+export class ZeroperlBatchRunner implements BatchRunner {
   readonly #zeroperl: ZeroperlModule;
   readonly #script: string;
 

@@ -64,6 +64,13 @@ export function buildSidecarTags(coordinates: Coordinates, place?: Place): TagSe
     tags['XMP:GPSAltitude'] = formatDecimal(coordinates.altitude);
   }
 
+  return { ...tags, ...(place ? buildSidecarPlaceTags(place) : {}) };
+}
+
+/** The place half on its own, for naming a photograph whose sidecar already has coordinates. */
+export function buildSidecarPlaceTags(place: Place): TagSet {
+  const tags: TagSet = {};
+
   /*
    * Only what the geocoder actually returned.
    *
@@ -71,10 +78,10 @@ export function buildSidecarTags(coordinates: Coordinates, place?: Place): TagSe
    * request to clear them. In a file created from nothing that is merely pointless; the habit is
    * what matters, because the same tags go into JPEGs where it would strip a city set by hand.
    */
-  if (place?.city) tags['XMP:City'] = place.city;
-  if (place?.state) tags['XMP:State'] = place.state;
-  if (place?.country) tags['XMP:Country'] = place.country;
-  if (place?.countryCode) tags['XMP:CountryCode'] = place.countryCode;
+  if (place.city) tags['XMP:City'] = place.city;
+  if (place.state) tags['XMP:State'] = place.state;
+  if (place.country) tags['XMP:Country'] = place.country;
+  if (place.countryCode) tags['XMP:CountryCode'] = place.countryCode;
 
   return tags;
 }
@@ -127,4 +134,145 @@ export async function writeXmpSidecar(
   }
 
   return bytes;
+}
+
+/** Deletes a location, and nothing else, from a sidecar that may hold a great deal else. */
+export function buildClearSidecarLocationTags(): TagSet {
+  return Object.fromEntries([
+    'XMP:GPSLatitude', 'XMP:GPSLongitude', 'XMP:GPSAltitude', 'XMP:GPSAltitudeRef', 'XMP:GPSMapDatum',
+  ].map((name) => [name, '']));
+}
+
+export function buildClearSidecarPlaceTags(): TagSet {
+  return Object.fromEntries([
+    'XMP:Location', 'XMP:City', 'XMP:State', 'XMP:Country', 'XMP:CountryCode',
+  ].map((name) => [name, '']));
+}
+
+/**
+ * The one complaint an update may raise and still be accepted.
+ *
+ * darktable writes empty lists (`<darktable:masks_history><rdf:Seq/>`) and ExifTool drops them.
+ * Nothing was in them. Anchored tightly: anything else on stderr refuses the write.
+ */
+const EMPTY_LIST = /^Warning: \[minor\] Ignored empty rdf:(Seq|Bag|Alt) list\b/;
+const TALLY = /^\d+ (image )?files? (created|updated|unchanged|read)$/i;
+
+/**
+ * Change some tags in a sidecar that already exists, keeping everything else in it.
+ *
+ * An existing `.xmp` is where Lightroom and darktable keep ratings, keywords and *every develop
+ * setting* — for a raw file it is the only copy of that work. Building a fresh sidecar over it,
+ * which is what this application did at first, destroys all of it without a word.
+ *
+ * So the existing bytes are ExifTool's input, and the result is then **proved** rather than
+ * trusted: both documents are read back and every tag that was not asked to change must still be
+ * there with the same value. That costs one more invocation, and it runs before anything reaches
+ * the disk. Any doubt throws, and there is deliberately no fallback to creating a new sidecar:
+ * a file this cannot parse is exactly the file it must not replace.
+ */
+export async function updateXmpSidecar(
+  runner: BatchRunner,
+  existing: Uint8Array,
+  tags: TagSet,
+): Promise<{ bytes: Uint8Array; warnings: readonly string[] }> {
+  const result = await runner.run(
+    [{ name: 'existing.xmp', bytes: existing }],
+    ['-n', ...Object.entries(tags).map(([tag, value]) => `-${tag}=${value}`), '-o', OUTPUT_PATH],
+    [OUTPUT_PATH],
+  );
+
+  const warnings: string[] = [];
+  const problems: string[] = [];
+  for (const line of result.stderr.split(/\r?\n/).map((text) => text.trim())) {
+    if (line === '' || TALLY.test(line)) continue;
+    (EMPTY_LIST.test(line) ? warnings : problems).push(line);
+  }
+
+  const bytes = result.produced?.get(OUTPUT_PATH);
+  // A produced file is not proof of success: ExifTool can exit 1 and still leave something behind.
+  if (result.exitCode !== 0 || problems.length > 0 || !bytes || bytes.byteLength === 0) {
+    throw new MetadataWriteError(
+      'the existing sidecar could not be updated safely, so it has been left as it was',
+      problems.join('; ') || `exit ${String(result.exitCode)}`,
+    );
+  }
+
+  await assertOnlyChanged(runner, existing, bytes, tags);
+  return { bytes, warnings };
+}
+
+/** Groups that describe the file or are derived, rather than being content somebody put there. */
+const NOT_CONTENT = /^(SourceFile$|ExifTool:|System:|File:|Composite:|XMP-x:XMPToolkit$)/;
+
+async function assertOnlyChanged(
+  runner: BatchRunner,
+  before: Uint8Array,
+  after: Uint8Array,
+  tags: TagSet,
+): Promise<void> {
+  // `-struct` so nested history and masks are compared whole; `-G1` so two namespaces that share
+  // a tag name are not collapsed into one key.
+  const read = await runner.run(
+    [{ name: 'before.xmp', bytes: before }, { name: 'after.xmp', bytes: after }],
+    ['-json', '-n', '-b', '-G1', '-struct'],
+  );
+
+  let records: Record<string, unknown>[];
+  try {
+    records = JSON.parse(read.stdout) as Record<string, unknown>[];
+  } catch {
+    throw new MetadataWriteError('the updated sidecar could not be checked', read.stderr.trim());
+  }
+
+  const was = records.find((record) => record['SourceFile'] === read.paths[0]);
+  const now = records.find((record) => record['SourceFile'] === read.paths[1]);
+  if (!was || !now) {
+    throw new MetadataWriteError('the updated sidecar could not be checked', read.stderr.trim());
+  }
+
+  const local = (name: string) => name.slice(name.indexOf(':') + 1);
+  const touched = new Set(Object.keys(tags).map(local));
+
+  for (const [key, value] of Object.entries(was)) {
+    if (NOT_CONTENT.test(key) || touched.has(local(key))) continue;
+    const kept = canonical(value);
+    if (kept !== undefined && kept !== canonical(now[key])) {
+      throw new MetadataWriteError(
+        `updating the sidecar would have changed ${key}, so it has been left as it was`,
+      );
+    }
+  }
+
+  const present = new Set(Object.keys(now).filter((key) => key.startsWith('XMP')).map(local));
+  for (const [tag, value] of Object.entries(tags)) {
+    if (present.has(local(tag)) !== (value !== '')) {
+      throw new MetadataWriteError(
+        `the updated sidecar ${value === '' ? 'still has' : 'is missing'} ${tag}`,
+      );
+    }
+  }
+}
+
+/** A comparable form, with the empty lists ExifTool legitimately drops treated as absent. */
+function canonical(value: unknown): string | undefined {
+  const pruned = prune(value);
+  return pruned === undefined ? undefined : JSON.stringify(pruned);
+}
+
+function prune(value: unknown): unknown {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (Array.isArray(value)) {
+    // Positions matter in a list, so an emptied item is kept as a hole rather than closed up.
+    const items = value.map((item) => prune(item) ?? null);
+    return items.every((item) => item === null) ? undefined : items;
+  }
+  if (typeof value === 'object') {
+    const fields = Object.entries(value)
+      .map(([key, item]) => [key, prune(item)] as const)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    return fields.length === 0 ? undefined : fields;
+  }
+  return value;
 }

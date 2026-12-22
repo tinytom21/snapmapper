@@ -237,13 +237,20 @@ export interface BrowserFileStore extends FileStore {
   readOutputHead(name: string, maxBytes: number): Promise<Uint8Array | undefined>;
 
   /**
-   * The XMP sidecar beside a photograph, whole, or `undefined` if there is none.
+   * An XMP sidecar beside a photograph, whole, or `undefined` if there is none by that name.
    *
-   * Whole rather than a head because a sidecar is a few hundred bytes of XML. Needs the
-   * photograph's folder, so it answers `undefined` for individually picked files — the same
-   * limitation that stops `writeSidecar` working there.
+   * Whole rather than a head because a sidecar is a small XML file. Throws if it exists and cannot
+   * be read — see `FileStore.readSidecar` for why the difference matters.
    */
-  readSidecar(ref: PhotoRef): Promise<Uint8Array | undefined>;
+  readSidecar(ref: PhotoRef, name: string): Promise<Uint8Array | undefined>;
+
+  /**
+   * Every filename in the photograph's own folder, without opening any of them.
+   *
+   * How the search for earlier locations knows which sidecars exist. Empty for individually picked
+   * files, whose folder the browser will not reveal.
+   */
+  listSiblingNames(ref: PhotoRef): Promise<ReadonlySet<string>>;
 }
 
 export interface TrackFolder {
@@ -624,16 +631,30 @@ export function createBrowserFileStore(): BrowserFileStore {
       }
     },
 
-    async readSidecar(ref: PhotoRef): Promise<Uint8Array | undefined> {
+    async readSidecar(ref: PhotoRef, name: string): Promise<Uint8Array | undefined> {
       const directory = (ref.folder as Partial<BrowserFolder>).directory;
       if (!directory) return undefined;
 
+      let handle: FileSystemFileHandle;
       try {
-        const handle = await directory.getFileHandle(sidecarName(ref.name));
-        return new Uint8Array(await (await handle.getFile()).arrayBuffer());
-      } catch {
-        return undefined;
+        handle = await directory.getFileHandle(name);
+      } catch (error) {
+        // Only a definite "no such file" is an absence. A revoked grant or a locked card is not,
+        // and saying so here is what stops a save from writing over a sidecar it could not see.
+        if ((error as { name?: unknown } | null)?.name === 'NotFoundError') return undefined;
+        throw error;
       }
+      return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+    },
+
+    async listSiblingNames(ref: PhotoRef): Promise<ReadonlySet<string>> {
+      const names = new Set<string>();
+      const directory = (ref.folder as Partial<BrowserFolder>).directory;
+      if (!directory) return names;
+      for await (const [name, handle] of directory.entries()) {
+        if (handle.kind === 'file') names.add(name);
+      }
+      return names;
     },
 
     async writeAtomic(ref: PhotoRef, bytes: Uint8Array): Promise<WrittenFile> {

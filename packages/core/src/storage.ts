@@ -108,6 +108,15 @@ export interface FileStore {
    * file picker gives no access to a file's parent by design. Callers must handle its absence.
    */
   writeSidecar?(ref: PhotoRef, name: string, bytes: Uint8Array): Promise<WrittenFile>;
+
+  /**
+   * A sidecar beside a photograph, by name, or `undefined` when there is none.
+   *
+   * **Must throw when the file exists but cannot be read.** "Not there" means a new sidecar may be
+   * created; answering that for a file that is merely locked would replace somebody's edits. A
+   * store that offers `writeSidecar` without this cannot save raw photographs at all.
+   */
+  readSidecar?(ref: PhotoRef, name: string): Promise<Uint8Array | undefined>;
 }
 
 /**

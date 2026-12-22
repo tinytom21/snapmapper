@@ -18,12 +18,17 @@ import {
   buildClearPlaceTags,
   buildGeotagTags,
   buildPlaceTags,
+  buildClearSidecarLocationTags,
+  buildClearSidecarPlaceTags,
+  buildSidecarPlaceTags,
   buildSidecarTags,
+  appendedSidecarName,
   instantOf,
   isRawFile,
   pendingPhotos,
   readTags,
   sidecarName,
+  updateXmpSidecar,
   verifyWrittenLocation,
   writeMetadataSpliced,
   writeXmpSidecar,
@@ -36,6 +41,7 @@ import {
   type PhotoEntry,
   type Place,
   type Session,
+  type TagSet,
   type WriteVerification,
   type WrittenFile,
 } from '@snapmapper/core';
@@ -181,9 +187,9 @@ async function writeOne(
   /*
    * A raw file takes an entirely different route, and never gets read or written.
    *
-   * The sidecar is built from the tags alone — no source file — so this costs one invocation and
-   * no I/O whatever the size of the ARW. It is also the only write path here that cannot damage
-   * anything, because the file it produces did not exist a moment ago.
+   * The location goes in a sidecar, so the ARW costs no I/O whatever its size. The raw file cannot
+   * be damaged this way — but an existing *sidecar* can, and it holds the user's edits. See
+   * `writeSidecarFor`.
    */
   if (isRawFile(entry.ref.name)) {
     return writeSidecarFor(session, entry, store, backend, verify, runner, staged, place);
@@ -260,7 +266,7 @@ async function writeSidecarFor(
   verification: WriteVerification | undefined;
   location: string | undefined;
 }> {
-  if (!store.writeSidecar) {
+  if (!store.writeSidecar || !store.readSidecar) {
     throw new FileWriteError(entry.ref, 'this store cannot write beside a photograph');
   }
   if (!runner) {
@@ -271,35 +277,82 @@ async function writeSidecarFor(
   }
 
   /*
-   * Clearing a raw photograph's location means deleting its sidecar, which is not implemented — so
-   * it refuses rather than writing a sidecar asserting 0,0 or an empty one that readers would treat
-   * as authoritative. Removing the file is the correct behaviour and belongs with a confirmation.
+   * Look before writing. A sidecar that is already there belongs to the user and to whichever
+   * editor made it, so it is updated, never replaced. If it cannot be read, nothing is written:
+   * `readSidecar` throws for that, precisely so it is not mistaken for there being none.
+   *
+   * Both naming conventions are checked and **every one that exists is updated**. Leaving either
+   * behind would put two files beside one photograph saying different things about where it was
+   * taken. Only when there is neither is one created, under Lightroom's name.
    */
-  if (staged === null) {
+  const names = [sidecarName(entry.ref.name), appendedSidecarName(entry.ref.name)];
+  let found: { name: string; bytes: Uint8Array | undefined }[];
+  try {
+    found = await Promise.all(names.map(
+      async (name) => ({ name, bytes: await store.readSidecar?.(entry.ref, name) }),
+    ));
+  } catch (error) {
     throw new FileWriteError(
       entry.ref,
-      `clearing a raw photograph's location means deleting ${sidecarName(entry.ref.name)}; `
-      + 'do that in the file manager for now',
+      'its existing sidecar could not be read, so nothing was written: '
+      + (error instanceof Error ? error.message : String(error)),
+      { cause: error },
     );
   }
 
-  const coordinates = staged ?? entry.existing;
-  if (!coordinates) {
-    throw new FileWriteError(entry.ref, 'no coordinates to write');
+  const changes: TagSet = {
+    ...(staged === null ? buildClearSidecarLocationTags() : {}),
+    ...(staged ? buildSidecarTags(staged) : {}),
+    // XMP altitude is signed here, so a ref left by another program could flip it on reading.
+    ...(staged?.altitude !== undefined ? { 'XMP:GPSAltitudeRef': '' } : {}),
+    ...(place === null ? buildClearSidecarPlaceTags() : {}),
+    ...(place ? buildSidecarPlaceTags(place) : {}),
+  };
+
+  // Everything is prepared before anything is written, so a second sidecar that cannot be updated
+  // does not leave the first one changed.
+  const ready: { name: string; bytes: Uint8Array }[] = [];
+  let expected: ExpectedLocation = staged === undefined ? 'unchanged' : staged;
+  const warnings: string[] = [];
+  for (const { name, bytes } of found) {
+    if (bytes === undefined) continue;
+    const updated = await updateXmpSidecar(runner, bytes, changes);
+    ready.push({ name, bytes: updated.bytes });
+    warnings.push(...updated.warnings);
   }
 
-  const bytes = await writeXmpSidecar(
-    runner,
-    buildSidecarTags(coordinates, place ?? undefined),
-  );
+  if (ready.length === 0) {
+    const coordinates = staged ?? entry.existing;
+    if (staged === null || !coordinates) {
+      throw new FileWriteError(
+        entry.ref,
+        staged === null
+          ? 'it has no sidecar to remove the location from, and the raw file itself is never changed'
+          : 'no coordinates to write',
+      );
+    }
+    // A new sidecar always carries coordinates, even when only a place name was staged.
+    expected = coordinates;
+    ready.push({
+      name: names[0] as string,
+      bytes: await writeXmpSidecar(runner, buildSidecarTags(coordinates, place ?? undefined)),
+    });
+  }
 
-  const name = sidecarName(entry.ref.name);
-  const onDisk = await store.writeSidecar(entry.ref, name, bytes);
+  const locations: string[] = [];
+  const problems: string[] = [];
+  for (const { name, bytes } of ready) {
+    const onDisk = await store.writeSidecar(entry.ref, name, bytes);
+    locations.push(onDisk.location);
+    if (!verify) continue;
+    const checked = await verifySidecar(name, onDisk, backend, expected);
+    problems.push(...checked.problems.map((problem) => `${name} ${problem}`));
+  }
 
   return {
-    warnings: [],
-    location: onDisk.location,
-    verification: verify ? await verifySidecar(entry, onDisk, backend, coordinates) : undefined,
+    warnings,
+    location: locations.join(' and '),
+    verification: verify ? { ok: problems.length === 0, problems, warnings: [] } : undefined,
   };
 }
 
@@ -311,23 +364,31 @@ async function writeSidecarFor(
  * `XMP:GPSLatitude`, so there is nothing for ExifTool to compose it from and the comparison would
  * fail on a perfectly good sidecar.
  *
- * The structural-warning half of the usual verification has no counterpart here and needs none.
- * That half exists to catch maker notes wrecked by a rewrite; nothing was rewritten, and the file
- * is a few hundred bytes of XML that did not exist before.
+ * The structural-warning half of the usual verification has no counterpart here: that half exists
+ * to catch wrecked maker notes, which XMP does not have. Its equivalent for an existing sidecar —
+ * that nothing else in it changed — is checked by `updateXmpSidecar` before the write.
  */
 async function verifySidecar(
-  entry: PhotoEntry,
+  name: string,
   onDisk: WrittenFile,
   backend: MetadataBackend,
-  expected: Coordinates,
+  expected: ExpectedLocation,
 ): Promise<WriteVerification> {
   const after = await onDisk.read();
   const problems: string[] = [];
 
   try {
-    const tags = await readTags(backend, after, sidecarName(entry.ref.name), [
+    const tags = await readTags(backend, after, name, [
       'XMP:GPSLatitude', 'XMP:GPSLongitude',
     ]);
+
+    if (expected === 'unchanged') return { ok: true, problems, warnings: [] };
+    if (expected === null) {
+      if (tags['XMP:GPSLatitude'] !== undefined || tags['XMP:GPSLongitude'] !== undefined) {
+        problems.push('still has a location that should have been removed');
+      }
+      return { ok: problems.length === 0, problems, warnings: [] };
+    }
 
     const latitude = Number(tags['XMP:GPSLatitude']);
     const longitude = Number(tags['XMP:GPSLongitude']);

@@ -20,7 +20,8 @@
     "arw": "node src/arw-read.mjs",
     "prior-verify": "node src/prior-verify.mjs",
     "thumb": "node src/thumb-verify.mjs",
-    "raw-thumb": "node src/raw-thumb-verify.mjs"
+    "raw-thumb": "node src/raw-thumb-verify.mjs",
+    "sidecar": "node src/sidecar-update.mjs"
   },
   "dependencies": {
     "@uswriting/exiftool": "latest",

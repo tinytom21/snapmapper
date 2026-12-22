@@ -249,3 +249,41 @@ describe('resolving a disagreement', () => {
     assert.equal(resolvePriorConflicts(session, []), session);
   });
 });
+
+describe('two sidecars beside one raw file', () => {
+  const sidecar = (location: string, coordinates: typeof KEW): PriorLocation => (
+    { name: 'a.arw', coordinates, source: 'sidecar', location });
+
+  it('adopts silently when they agree', () => {
+    const review = findPriorLocations([entry('a.arw')], [sidecar('a.xmp', KEW), sidecar('a.arw.xmp', KEW)]);
+    assert.deepEqual(review.adopt.map((p) => p.location), ['a.xmp']);
+    assert.deepEqual(review.conflicts, []);
+  });
+
+  it('asks when they differ, and either answer is staged so the save settles it', () => {
+    const entries = [entry('a.arw')];
+    const { conflicts } = findPriorLocations(
+      entries, [sidecar('a.xmp', KEW), sidecar('a.arw.xmp', GREENWICH)],
+    );
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0]!.originalLocation, 'a.xmp');
+
+    for (const [choice, coordinates] of [['original', KEW], ['copy', GREENWICH]] as const) {
+      const session = resolvePriorConflicts(
+        createSession(entries, CLOCK), [{ conflict: conflicts[0]!, choice }],
+      );
+      assert.deepEqual(locationOf(session, 'a.arw'), { kind: 'pending', coordinates });
+    }
+  });
+
+  it('stages a JPEG\'s sidecar location when chosen, since saving never writes that sidecar', () => {
+    const entries = [entry('a.jpg', { existing: GREENWICH })];
+    const { conflicts } = findPriorLocations(entries, [
+      { name: 'a.jpg', coordinates: KEW, source: 'sidecar', location: 'a.jpg.xmp' },
+    ]);
+    const session = resolvePriorConflicts(
+      createSession(entries, CLOCK), [{ conflict: conflicts[0]!, choice: 'copy' }],
+    );
+    assert.deepEqual(locationOf(session, 'a.jpg'), { kind: 'pending', coordinates: KEW });
+  });
+});

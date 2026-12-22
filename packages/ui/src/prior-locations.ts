@@ -30,9 +30,11 @@ import {
   headerOnly,
 } from './load-photos.ts';
 import {
+  appendedSidecarName,
   isRawFile,
   readManyTags,
   readTags,
+  sidecarCollision,
   sidecarName,
   type BatchFile,
   type BatchRunner,
@@ -136,7 +138,7 @@ export async function readPriorLocations(
  * Decide what to read, and read the bytes.
  *
  * A raw photograph's prior location is in its sidecar, beside it; a JPEG's is in the copy in the
- * output folder. The enumeration comes first so that no file is opened speculatively — asking for
+ * output folder, or failing that a sidecar. The enumerations come first so that no file is opened speculatively — asking for
  * a handle that does not exist is an exception per photograph, and a card of a thousand untouched
  * frames would be a thousand of them.
  */
@@ -154,33 +156,86 @@ async function gatherCandidates(
     problems.push(`could not list the output folder: ${describe(error)}`);
   }
 
-  for (const entry of entries) {
-    // An unreadable photograph cannot be written either, so a location for it would be a pin on
-    // the map for a file the application has already given up on. `findPriorLocations` refuses
-    // these too; skipping here means not paying to read the file in the first place.
-    if (entry.error !== undefined) continue;
+  // An unreadable photograph cannot be written either, so a location for it would be a pin on
+  // the map for a file the application has already given up on. `findPriorLocations` refuses
+  // these too; skipping here means not paying to read the file in the first place.
+  const readable = entries.filter((entry) => entry.error === undefined);
 
+  const siblings = new Map<string, ReadonlySet<string>>();
+  for (const { ref } of readable) {
+    if (siblings.has(ref.folder.id)) continue;
     try {
-      const candidate = isRawFile(entry.ref.name)
-        ? await sidecarCandidate(entry.ref, store)
-        : await copyCandidate(entry.ref, store, outputNames);
-      if (candidate) candidates.push(candidate);
+      siblings.set(ref.folder.id, await store.listSiblingNames(ref));
     } catch (error) {
-      problems.push(`${entry.ref.name}: ${describe(error)}`);
+      siblings.set(ref.folder.id, new Set());
+      problems.push(`could not look for sidecars: ${describe(error)}`);
     }
+  }
+
+  // Overlapped in bounded batches: a library with a sidecar beside every photograph is thousands
+  // of small reads, and one at a time each would wait for the last.
+  for (let at = 0; at < readable.length; at += READ_BATCH) {
+    const found = await Promise.all(readable.slice(at, at + READ_BATCH).map(async ({ ref }) => {
+      try {
+        return await candidatesFor(ref, store, outputNames, siblings.get(ref.folder.id) ?? new Set());
+      } catch (error) {
+        problems.push(`${ref.name}: ${describe(error)}`);
+        return [];
+      }
+    }));
+    candidates.push(...found.flat());
   }
 
   return candidates;
 }
 
-async function sidecarCandidate(
+const READ_BATCH = 16;
+
+/**
+ * Which files to read for one photograph, preferred first.
+ *
+ * A raw file's sidecars are both read, because saving keeps both and they may disagree.
+ *
+ * A JPEG with a copy in the output folder uses that and looks no further, even if the copy has no
+ * location: the copy is this application's own later word, a cleared one included, and saving a
+ * JPEG never rewrites its sidecar — so comparing them would raise the same question for ever.
+ */
+async function candidatesFor(
   ref: PhotoRef,
   store: BrowserFileStore,
+  outputNames: ReadonlySet<string>,
+  siblings: ReadonlySet<string>,
+): Promise<Candidate[]> {
+  if (!isRawFile(ref.name)) {
+    const copy = await copyCandidate(ref, store, outputNames);
+    if (copy) return [copy];
+  }
+
+  const names = sidecarNames(ref.name, siblings);
+  const read = await Promise.all(names.map((name) => sidecarCandidate(ref, name, store)));
+  return read.filter((candidate) => candidate !== undefined);
+}
+
+function sidecarNames(name: string, siblings: ReadonlySet<string>): string[] {
+  const plain = sidecarName(name);
+  const appended = appendedSidecarName(name);
+  if (isRawFile(name)) return [plain, appended].filter((each) => siblings.has(each));
+
+  if (siblings.has(appended)) return [appended];
+  // `DSC01234.xmp` beside a RAW+JPEG pair describes the raw file. Taking it for the JPEG as well
+  // would show a JPEG as placed that nobody has placed.
+  const shared = sidecarCollision(name, siblings).some((other) => !/\.xmp$/i.test(other));
+  return siblings.has(plain) && !shared ? [plain] : [];
+}
+
+async function sidecarCandidate(
+  ref: PhotoRef,
+  name: string,
+  store: BrowserFileStore,
 ): Promise<Candidate | undefined> {
-  const bytes = await store.readSidecar(ref);
+  const bytes = await store.readSidecar(ref, name);
   if (!bytes || bytes.byteLength === 0) return undefined;
 
-  const name = sidecarName(ref.name);
   return {
     photo: ref.name,
     // The name carries the `.xmp` extension deliberately: it is what tells ExifTool the bytes are

@@ -10,7 +10,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { buildSidecarTags, writeXmpSidecar } from '../src/xmp-sidecar.ts';
+import {
+  buildClearSidecarLocationTags, buildSidecarTags, updateXmpSidecar, writeXmpSidecar,
+} from '../src/xmp-sidecar.ts';
 import type { BatchRunner } from '../src/exiftool-batch.ts';
 
 const LONDON = { latitude: 51.5074, longitude: -0.1278 };
@@ -158,5 +160,84 @@ describe('writeXmpSidecar', () => {
       () => writeXmpSidecar(runner, buildSidecarTags(LONDON)),
       /not an XMP packet/,
     );
+  });
+});
+
+/**
+ * That real ExifTool keeps a real sidecar's contents is `npm run sidecar --workspace spike`. These
+ * pin the refusals: an existing sidecar is the only copy of somebody's edits, so every way the
+ * update can be less than certain has to end with nothing written.
+ */
+describe('updateXmpSidecar', () => {
+  const EXISTING = new TextEncoder().encode('<x:xmpmeta>existing</x:xmpmeta>');
+  const BEFORE = {
+    'XMP-x:XMPToolkit': 'darktable',
+    'XMP-xmp:Rating': 5,
+    'XMP-darktable:Masks_history': '',
+    'XMP-darktable:History': [{ Num: 0, Operation: 'exposure' }],
+  };
+  const LOCATED = { 'XMP-exif:GPSLatitude': 51.5074, 'XMP-exif:GPSLongitude': -0.1278, 'XMP-exif:GPSMapDatum': 'WGS-84' };
+  const { 'XMP-darktable:Masks_history': _empty, ...KEPT } = BEFORE;
+
+  function updater(options: {
+    after?: Record<string, unknown>; before?: Record<string, unknown>;
+    stderr?: string; exitCode?: number; produced?: Uint8Array;
+  } = {}): BatchRunner {
+    return {
+      async run(files, args, outputs) {
+        const paths = files.map((file, index) => `/${index}_${file.name}`);
+        if (outputs?.length) {
+          assert.equal(files[0]?.bytes, EXISTING, 'the existing sidecar must be the input');
+          return {
+            stdout: '', stderr: `${options.stderr ?? ''}\n    1 image files created`, paths,
+            exitCode: options.exitCode ?? 0,
+            produced: new Map([['/sidecar.xmp', options.produced ?? new Uint8Array([1])]]),
+          };
+        }
+        return {
+          stdout: JSON.stringify([
+            { SourceFile: paths[0], ...(options.before ?? BEFORE) },
+            { SourceFile: paths[1], ...(options.after ?? { ...KEPT, ...LOCATED, 'XMP-x:XMPToolkit': 'ExifTool' }) },
+          ]),
+          stderr: '    2 image files read', paths, exitCode: 0,
+        };
+      },
+    };
+  }
+  const update = (runner: BatchRunner, tags = buildSidecarTags(LONDON)) => updateXmpSidecar(runner, EXISTING, tags);
+
+  it('accepts a result that kept everything, and reports a dropped empty list', async () => {
+    const warning = 'Warning: [minor] Ignored empty rdf:Seq list for darktable:masks_history - /0_existing.xmp';
+    const { warnings } = await update(updater({ stderr: warning }));
+    assert.deepEqual(warnings, [warning]);
+  });
+
+  it('refuses when a rating has gone', async () => {
+    const { 'XMP-xmp:Rating': _gone, ...after } = { ...KEPT, ...LOCATED };
+    await assert.rejects(() => update(updater({ after })), /would have changed XMP-xmp:Rating/);
+  });
+
+  it('refuses when something nested has changed', async () => {
+    const after = { ...KEPT, ...LOCATED, 'XMP-darktable:History': [{ Num: 0, Operation: 'crop' }] };
+    await assert.rejects(() => update(updater({ after })), /would have changed XMP-darktable:History/);
+  });
+
+  it('refuses any other complaint, and any failure that still left a file behind', async () => {
+    await assert.rejects(() => update(updater({ stderr: 'Warning: XMP format error' })), /left as it was/);
+    await assert.rejects(() => update(updater({ exitCode: 1 })), /left as it was/);
+    await assert.rejects(() => update(updater({ produced: new Uint8Array() })), /left as it was/);
+  });
+
+  it('refuses when the location did not take', async () => {
+    await assert.rejects(() => update(updater({ after: KEPT })), /is missing XMP:GPSLatitude/);
+  });
+
+  it('refuses a clear that left the location in place', async () => {
+    const before = { ...BEFORE, ...LOCATED };
+    const clear = buildClearSidecarLocationTags();
+    await assert.rejects(
+      () => update(updater({ before, after: { ...KEPT, ...LOCATED } }), clear), /still has XMP:GPSLatitude/,
+    );
+    await update(updater({ before, after: KEPT }), clear);
   });
 });

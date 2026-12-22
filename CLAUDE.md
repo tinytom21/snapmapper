@@ -798,10 +798,30 @@ including that it sends coordinates and never photographs.
 
 ### Raw goes in a sidecar, and the raw file is never opened for writing
 
-`raw.ts` and `xmp-sidecar.ts`. The ARW is never read, copied or written — the sidecar is built from
-the tags alone, so it costs one ExifTool invocation and no I/O whatever the size of the file it
-describes. A file created from nothing cannot be corrupted, which is the whole argument: exiv2
-wrecks Sony ARW writing GPS, and that is why exiv2 is banned here.
+`raw.ts` and `xmp-sidecar.ts`. The ARW is never read, copied or written when saving, so it cannot be
+corrupted, which is the whole argument: exiv2 wrecks Sony ARW writing GPS, and that is why exiv2 is
+banned here.
+
+- **An existing sidecar is updated, never replaced.** For a raw file the `.xmp` is the *only* copy
+  of its ratings, keywords and develop settings, and the first version wrote a GPS-only file straight
+  over it, on the reasoning that "the file it produces did not exist a moment ago". It often did.
+  `updateXmpSidecar` gives ExifTool the existing bytes as input, then reads both documents back and
+  refuses if any tag it was not asked to change differs — before anything reaches the disk.
+- **"Not there" and "could not read it" are different answers.** `readSidecar` returns `undefined`
+  only for `NotFoundError` and throws otherwise. Conflating them would replace a sidecar that was
+  merely locked. There is no fallback to creating a new one: a file that cannot be parsed is exactly
+  the file not to overwrite.
+- **Both names are honoured, only one is created.** `DSC01234.xmp` and darktable's
+  `DSC01234.ARW.xmp` are both read, and *every one that exists* is updated, so they cannot be left
+  disagreeing. With neither, the Lightroom name is created. The user's decision. Its price: a file
+  with only the darktable name stays invisible to Lightroom.
+- **A JPEG's sidecar is read, never written**, and only while there is no copy in `geotagged/` —
+  otherwise a stale sidecar would raise the same question on every visit. `DSC01234.xmp` is not taken
+  for a JPEG when a raw file shares its name.
+- **ExifTool rewrites the XML**, so the bytes and layout change although the contents do not, and it
+  drops lists that were already empty. `npm run sidecar --workspace spike` proves the contents, end
+  to end against native ExifTool — 17 checks. Opening the result in Lightroom or darktable has
+  **not** been tested.
 
 - **`DSC01234.ARW` → `DSC01234.xmp`, the extension replaced.** The Adobe convention, which is what
   Lightroom, Bridge, Camera Raw, Capture One and GeoSetter look for. The other live convention

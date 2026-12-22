@@ -41,6 +41,8 @@ interface FakeStoreOptions {
   /** Sidecars present beside the photographs, by sidecar filename. */
   readonly sidecars?: readonly string[];
   readonly listThrows?: boolean;
+  /** Other files beside the photographs. */
+  readonly siblings?: readonly string[];
 }
 
 function fakeStore(options: FakeStoreOptions = {}) {
@@ -56,8 +58,10 @@ function fakeStore(options: FakeStoreOptions = {}) {
       if (!options.output?.includes(name)) return undefined;
       return bytes(`copy of ${name}`);
     },
-    async readSidecar(target: PhotoRef) {
-      const name = target.name.replace(/\.[^.]+$/, '.xmp');
+    async listSiblingNames() {
+      return new Set([...(options.siblings ?? []), ...(options.sidecars ?? [])]);
+    },
+    async readSidecar(_target: PhotoRef, name: string) {
       opened.push(`sidecar:${name}`);
       if (!options.sidecars?.includes(name)) return undefined;
       return bytes(`<x:xmpmeta>${name}</x:xmpmeta>`);
@@ -256,6 +260,46 @@ describe('finding what an earlier session wrote', () => {
     assert.deepEqual(result.priors, []);
     assert.deepEqual(result.problems, []);
     assert.deepEqual(seen, []);
+  });
+});
+
+describe('both sidecar naming conventions', () => {
+  const at = (latitude: number) => ({ 'XMP:GPSLatitude': latitude, 'XMP:GPSLongitude': 0 });
+
+  it('reads the appended name for a JPEG and for a raw file', async () => {
+    const { store } = fakeStore({ sidecars: ['a.jpg.xmp', 'b.arw.xmp'] });
+    const { runner } = fakeRunner({ 'a.jpg.xmp': at(1), 'b.arw.xmp': at(2) });
+    const { priors } = await readPriorLocations(
+      [entry('a.jpg'), entry('b.arw')], store, fakeBackend({}), runner,
+    );
+    assert.deepEqual(priors.map((p) => [p.name, p.location, p.coordinates.latitude]),
+      [['a.jpg', 'a.jpg.xmp', 1], ['b.arw', 'b.arw.xmp', 2]]);
+  });
+
+  it('reports both for a raw file, the Lightroom name first', async () => {
+    const { store } = fakeStore({ sidecars: ['b.arw.xmp', 'b.xmp'] });
+    const { runner } = fakeRunner({ 'b.xmp': at(1), 'b.arw.xmp': at(2) });
+    const { priors } = await readPriorLocations([entry('b.arw')], store, fakeBackend({}), runner);
+    assert.deepEqual(priors.map((p) => p.location), ['b.xmp', 'b.arw.xmp']);
+  });
+
+  it('ignores a JPEG\'s sidecar once there is a saved copy, or it would be asked about for ever', async () => {
+    const { store, opened } = fakeStore({ output: ['a.jpg'], sidecars: ['a.jpg.xmp'] });
+    const { runner } = fakeRunner({ 'a.jpg': GREENWICH, 'a.jpg.xmp': at(1) });
+    const { priors } = await readPriorLocations([entry('a.jpg')], store, fakeBackend({}), runner);
+    assert.deepEqual(priors.map((p) => p.source), ['copy']);
+    assert.deepEqual(opened, ['output:a.jpg']);
+  });
+
+  it('does not take a raw file\'s sidecar for the JPEG shot with it', async () => {
+    const { store } = fakeStore({ sidecars: ['a.xmp'], siblings: ['a.jpg', 'a.arw'] });
+    const { runner } = fakeRunner({ 'a.xmp': at(1) });
+    const { priors } = await readPriorLocations([entry('a.jpg')], store, fakeBackend({}), runner);
+    assert.deepEqual(priors, []);
+
+    const alone = fakeStore({ sidecars: ['a.xmp'], siblings: ['a.jpg'] });
+    const found = await readPriorLocations([entry('a.jpg')], alone.store, fakeBackend({}), runner);
+    assert.equal(found.priors.length, 1);
   });
 });
 
