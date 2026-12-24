@@ -23,6 +23,8 @@
 
 import { REQUIRED_WRITE_ARGS, type TagSet } from './exif-tags.ts';
 import { buildHeaderStub, findScanStart, spliceHeaders } from './jpeg.ts';
+import { makerNoteBytes } from './maker-note.ts';
+import { VERIFY_ARGS, collectWarnings } from './verify-write.ts';
 
 /**
  * The raw byte-in/byte-out transform this module drives.
@@ -150,6 +152,47 @@ const FATAL_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
+ * ExifTool moved maker notes it does not understand. Refused, unless `movedIntact` can show that
+ * nothing was lost. Anchored, so it matches this one message only.
+ */
+const UNPARSED_NOTES = /^(Warning: \[minor\] Maker notes could not be parsed)(?: - \/.*)?$/;
+
+/** What ExifTool says on reading a file whose maker notes it does not know. */
+const UNRECOGNIZED_NOTES = '[minor] Unrecognized MakerNotes';
+
+/**
+ * Did ExifTool carry over, byte for byte, maker notes it never recognised in the first place?
+ *
+ * Measured on real phone photographs: writing coordinates moves a block that
+ * ExifTool already called unrecognised, and leaves every byte of it alone. Both halves are
+ * required. A file whose notes ExifTool *did* recognise has no business raising this, and notes
+ * that changed without being understood are damage.
+ *
+ * What it cannot see: a camera storing offsets from the start of the file would have them go stale
+ * when the block moves, precisely because the bytes are identical. Accepted knowingly, for notes
+ * nothing here can read.
+ */
+async function movedIntact(
+  backend: MetadataBackend,
+  before: Uint8Array,
+  after: Uint8Array,
+  name: string,
+): Promise<boolean> {
+  const was = makerNoteBytes(before);
+  const now = makerNoteBytes(after);
+  if (!was || !now || was.length !== now.length) return false;
+  if (!was.every((byte, index) => byte === now[index])) return false;
+
+  try {
+    const read = await backend.read({ bytes: before, name, args: [...VERIFY_ARGS, '-Warning'] });
+    const [tags] = JSON.parse(read.data ?? '[]') as TagValues[];
+    return tags !== undefined && collectWarnings(tags).includes(UNRECOGNIZED_NOTES);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Write metadata into a JPEG, giving ExifTool only the metadata.
  *
  * Returns new bytes; never mutates the input. The caller is responsible for getting
@@ -182,6 +225,16 @@ export async function writeMetadataSpliced(
 
   const warnings = classify(result.message);
   const failedExit = result.exitCode !== undefined && result.exitCode !== 0;
+
+  // Only when it is the sole complaint about an otherwise successful write, so the extra read is
+  // paid for by the few photographs that need it.
+  if (warnings.fatal.length > 0 && !failedExit && result.data
+    && warnings.fatal.every((line) => UNPARSED_NOTES.test(line))
+    && await movedIntact(backend, stub, result.data, name)) {
+    for (const line of warnings.fatal.splice(0)) {
+      warnings.benign.push(UNPARSED_NOTES.exec(line)?.[1] ?? line);
+    }
+  }
 
   if (warnings.fatal.length > 0 || failedExit || !result.data) {
     const known = UNSAVEABLE.find(([pattern]) => pattern.test(result.message ?? ''));

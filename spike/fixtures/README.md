@@ -21,6 +21,10 @@ Six or so files, covering:
 Generic JPEGs from any other source will not do. The entire point of the exercise is proving that
 `Sony:MakerNotes` survives a write byte-identically, and only a real Sony file has those.
 
+Photographs from **other cameras** are welcome alongside when ExifTool warns about them:
+`npm run warnings` sorts them by what it says. `splice` and the clean-file half of `warnings` use
+only files named `DSC01234.JPG`, so the others cannot fail a check meant for the Sony.
+
 ## What the recorded numbers were measured against
 
 The Q2/Q3/Q4 results in `spike/README.md` were taken against a **synthetic** 6000×4000 JPEG

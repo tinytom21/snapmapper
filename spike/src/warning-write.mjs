@@ -22,6 +22,7 @@ import { extractExifToolScript } from '../../packages/ui/exiftool-script.ts';
 import {
   VERIFY_ARGS,
   VERIFY_TAGS,
+  buildClearLocationTags,
   buildGeotagTags,
   buildHeaderStub,
   buildPlaceTags,
@@ -30,14 +31,16 @@ import {
   createWasmBackend,
   findScanStart,
   isStructuralWarning,
+  makerNoteBytes,
   verifyWrittenLocation,
   writeMetadataSpliced,
 } from '../../packages/core/src/index.ts';
 
 import { patchZeroperl } from './patch-zeroperl.mjs';
-import { exifToolPath, listFixtures, note, result, section } from './support.mjs';
+import { exifToolPath, listFixtures, listSonyFixtures, note, result, section } from './support.mjs';
 
 const run = promisify(execFile);
+const UNPARSED = /Maker notes could not be parsed/;
 const WHERE = { latitude: -33.8688, longitude: -70.6693, altitude: 45.7 };
 const TAGS = buildGeotagTags({ coordinates: WHERE, instant: new Date('2024-05-17T14:32:08Z') });
 
@@ -118,7 +121,7 @@ function swapFirstTwo({ bytes, entries }, ifd) {
   first.copy(bytes, b);
 }
 
-const fixtures = await listFixtures();
+const fixtures = await listSonyFixtures();
 if (fixtures.length === 0) {
   note('No fixtures — see spike/fixtures/README.md');
   process.exit(1);
@@ -187,17 +190,33 @@ section('(c) A maker-note warning the file already had');
   check((await nativeTags(written.bytes))['XMP:City'] === 'Somewhere', 'native ExifTool reads the city');
 
   // Adding coordinates rewrites EXIF, and ExifTool then says it cannot parse the notes it is
-  // moving. That stays refused: the two repairs are the only warnings excused.
-  const refusal = await writeMetadataSpliced(runner, damaged, 'x.jpg', TAGS)
-    .then(() => '', (error) => error.message);
-  check(/Maker notes could not be parsed/.test(refusal), 'coordinates on the same file are refused');
+  // moving. Allowed only because it never could, and because it moved them intact.
+  const moved = await writeMetadataSpliced(runner, damaged, 'x.jpg', TAGS);
+  check(moved.warnings.some((line) => UNPARSED.test(line)), 'coordinates save, and the warning is reported');
+  check(same(makerNoteBytes(moved.bytes), makerNoteBytes(damaged)), 'maker notes byte-identical');
 
   // With a repair printed first, the complaint is still seen.
   const both = tiffOf(damaged);
   swapFirstTwo(both, both.exif);
-  const hidden = await writeMetadataSpliced(runner, new Uint8Array(both.bytes), 'x.jpg', TAGS)
+  const { warnings } = await writeMetadataSpliced(runner, new Uint8Array(both.bytes), 'x.jpg', TAGS);
+  check(warnings.length === 2 && warnings.some((line) => UNPARSED.test(line)),
+    'and is not hidden behind a repair');
+
+  // Each half of the rule, taken away in turn from an otherwise real write.
+  const refusal = (backend) => writeMetadataSpliced(backend, damaged, 'x.jpg', TAGS)
     .then(() => '', (error) => error.message);
-  check(/Maker notes could not be parsed/.test(hidden), 'and is not hidden behind a repair');
+  check(UNPARSED.test(await refusal({
+    ...runner,
+    write: async (input) => {
+      const out = await runner.write(input);
+      const data = Uint8Array.from(out.data);
+      makerNoteBytes(data)[1000] ^= 1;
+      return { ...out, data };
+    },
+  })), 'refused if one bit of the maker notes changed');
+  check(UNPARSED.test(await refusal({
+    ...runner, read: async () => ({ ok: true, data: '[{}]', message: undefined }),
+  })), 'refused if the original did not already have unrecognised maker notes');
 }
 
 section('Several warnings on one file are all visible');
@@ -215,7 +234,50 @@ section('Several warnings on one file are all visible');
     'a new one listed after an old one is caught');
 }
 
-section('(d) A non-ASCII place name');
+section('(d) Real photographs from other cameras');
+{
+  const others = (await listFixtures()).filter((file) => !fixtures.includes(file));
+  // Sorted by what ExifTool says about them, so any camera's photograph can be dropped in.
+  const unrecognised = [];
+  const badPreview = [];
+  for (const file of others) {
+    const said = collectWarnings(await nativeTags(await readFile(file))).join();
+    if (/Unrecognized MakerNotes/.test(said)) unrecognised.push(file);
+    else if (/PreviewIFD/.test(said)) badPreview.push(file);
+    else note(`${path.basename(file)}: neither kind, so not checked here`);
+  }
+  if (unrecognised.length === 0) note('No fixture with unrecognised maker notes — that rule was not run on a real file');
+  if (badPreview.length === 0) note('No fixture with a damaged preview — that refusal was not run');
+
+  for (const file of unrecognised) {
+    const name = path.basename(file);
+    const original = new Uint8Array(await readFile(file));
+    const already = collectWarnings(await readBack(original));
+    const intact = (bytes) => same(scan(bytes), scan(original))
+      && same(makerNoteBytes(bytes), makerNoteBytes(original));
+
+    const saved = await writeMetadataSpliced(runner, original, name, TAGS);
+    check(intact(saved.bytes), `${name}: saves, picture and maker notes byte-identical`);
+    check(saved.warnings.length === 2, `reported: ${saved.warnings.join(' | ')}`);
+    check(same(await native(original, ['-b', '-ThumbnailImage']),
+      await native(saved.bytes, ['-b', '-ThumbnailImage'])), 'ThumbnailImage byte-identical');
+    check(located(await nativeTags(saved.bytes)), 'native ExifTool reads the new location');
+    check(verifyWrittenLocation(await readBack(saved.bytes), WHERE, already).ok, 'the save check passes');
+
+    // The copy is itself a photograph somebody may move or clear later.
+    const cleared = await writeMetadataSpliced(runner, saved.bytes, name, buildClearLocationTags());
+    check(intact(cleared.bytes) && verifyWrittenLocation(await readBack(cleared.bytes), null, already).ok,
+      'and clearing it again works the same way');
+  }
+
+  for (const file of badPreview) {
+    const refusal = await writeMetadataSpliced(runner, new Uint8Array(await readFile(file)), 'x.jpg', TAGS)
+      .then(() => '', (error) => error.message);
+    check(/preview image is damaged/.test(refusal), `${path.basename(file)}: still refused`);
+  }
+}
+
+section('(e) A non-ASCII place name');
 {
   const place = buildPlaceTags({ city: 'Zürich — Höngg 東京', country: 'Côte d’Ivoire' });
   const xmp = { ...TAGS, ...Object.fromEntries(Object.entries(place).filter(([tag]) => !tag.startsWith('IPTC:'))) };

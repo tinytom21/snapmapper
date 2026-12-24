@@ -1364,17 +1364,22 @@ Two details that are easy to undo by accident:
 `@uswriting/exiftool` throws the output away over *any* stderr, even at exit code 0, so files
 ExifTool had merely repaired could not be saved. `runner-backend.ts` writes JPEGs through the batch
 runner, which hands back the bytes, the stderr and the exit code together; clean files come out
-byte-identical to the wrapper's. `npm run warnings --workspace spike` — 28 checks.
+byte-identical to the wrapper's. `npm run warnings --workspace spike` — 50 checks.
 
-- **Exactly two messages are excused**: `Entries in X were out of sequence. Fixed.` and
+- **Exactly two messages are excused outright**: `Entries in X were out of sequence. Fixed.` and
   `Fixed incorrect URI for xmlns:`. Anything unrecognised is still fatal. Never use `-m` instead:
   it would also silence the maker-note warning.
 - **Exit code 0 is required.** A failed write still leaves a 2-byte output file.
 - **Writes pass `-a`**, because without it only the first warning is printed and a harmless repair
   hides a maker-note complaint.
-- **Still refused, deliberately:** a truncated `PreviewIFD`, a damaged thumbnail, and
-  `[minor] Maker notes could not be parsed`. The last comes with writing coordinates to a file whose
-  maker notes ExifTool does not recognise, and has been seen on a doctored copy only.
+- **`[minor] Maker notes could not be parsed` is excused on two conditions, both required**: the
+  original already said `[minor] Unrecognized MakerNotes`, and the block is byte-identical after the
+  write (`makerNoteBytes` in `maker-note.ts`). Some phones write notes ExifTool cannot read, and
+  every coordinate write to them raises this. It is the opposite of the byte-identity rule below on
+  purpose: that one is about notes ExifTool *understands* and must adjust. The user's decision, for
+  every camera, and its price: if such notes hold offsets from the start of the file, they go stale
+  with no warning.
+- **Still refused, deliberately:** a truncated `PreviewIFD` and a damaged thumbnail.
 - **Known bug: a non-ASCII place name cannot be saved into a JPEG.** The IPTC half raises
   `Missing charset Latin` in the WASM build. Sidecars are XMP only and are unaffected.
 

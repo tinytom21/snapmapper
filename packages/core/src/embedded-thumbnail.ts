@@ -159,7 +159,7 @@ export function validJpeg(bytes: Uint8Array): Uint8Array | undefined {
 }
 
 /** Where the TIFF header inside the `Exif\0\0` segment begins, as a file offset. */
-function findExifSegment(bytes: Uint8Array, view: DataView): number | undefined {
+export function findExifSegment(bytes: Uint8Array, view: DataView): number | undefined {
   let at = 2;
 
   while (at + 4 <= bytes.byteLength) {

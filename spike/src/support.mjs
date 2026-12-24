@@ -62,6 +62,16 @@ export async function listFixtures() {
 }
 
 /**
+ * The A6400 JPEGs alone, by the camera's own `DSC01234.JPG` naming.
+ *
+ * For checks that expect a clean Sony file. The folder also holds photographs from other cameras,
+ * kept because ExifTool warns about them.
+ */
+export async function listSonyFixtures() {
+  return (await listFixtures()).filter((file) => /^DSC\d+\.jpe?g$/i.test(path.basename(file)));
+}
+
+/**
  * Load one fixture, or explain why the spike cannot proceed.
  *
  * Returns null rather than throwing so callers can report a clean "add

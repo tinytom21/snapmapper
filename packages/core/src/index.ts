@@ -15,6 +15,7 @@ export * from './exiftool-wasm.ts';
 export * from './runner-backend.ts';
 export * from './session.ts';
 export * from './clock-sync.ts';
+export * from './maker-note.ts';
 export * from './verify-write.ts';
 export * from './time.ts';
 export * from './storage.ts';

@@ -36,7 +36,7 @@ import {
   formatBytes,
   formatMs,
   isMain,
-  listFixtures,
+  listSonyFixtures,
   note,
   result,
   section,
@@ -67,7 +67,7 @@ export async function spliceChecks() {
   }
   result(true, `ExifTool ${nativeVersion}`);
 
-  const fixtures = await listFixtures();
+  const fixtures = await listSonyFixtures();
   if (fixtures.length === 0) {
     result(false, 'no fixtures — see spike/fixtures/README.md');
     return { failed: true };

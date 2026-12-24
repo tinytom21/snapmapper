@@ -77,7 +77,7 @@ by USB stick or a network share. They are copies already; still, never let a spi
 cd ~/snapmapper && npm ci && npm test && npm run typecheck
 ```
 
-Expect **676 tests, 0 failures** (385 core, 291 UI) and a clean typecheck. Then the checks that need
+Expect **690 tests, 0 failures** (399 core, 291 UI) and a clean typecheck. Then the checks that need
 native ExifTool and the fixtures:
 
 ```bash
@@ -157,7 +157,7 @@ The spike scripts that need fixtures, and what they prove:
 | `npm run prior-verify --workspace spike` | A6400 JPEGs | earlier sessions' copies and sidecars are read back — 15 checks |
 | `npm run xmp --workspace spike` | nothing | sidecars against native ExifTool — 10 checks |
 | `npm run sidecar --workspace spike` | nothing | saving raw keeps an existing sidecar's contents — 17 checks |
-| `npm run warnings --workspace spike` | A6400 JPEGs | repaired files save, damaged ones are refused — 28 checks |
+| `npm run warnings --workspace spike` | A6400 JPEGs, plus any from other cameras that ExifTool warns about | repaired files save, damaged ones are refused — 50 checks with all of them |
 
 Any real A6400 files will do; generic JPEGs will not, because the point is whether Sony MakerNotes
 survive.
