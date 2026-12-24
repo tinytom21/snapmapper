@@ -13,7 +13,7 @@ import {
   ensureOutputDir,
   formatBytes,
   isMain,
-  listFixtures,
+  listSonyFixtures,
   note,
   result,
   section,
@@ -56,7 +56,7 @@ export async function writeGpsChecks() {
   }
   result(true, `ExifTool ${nativeVersion}`);
 
-  const fixtures = await listFixtures();
+  const fixtures = await listSonyFixtures();
   if (fixtures.length === 0) {
     section('Fixtures');
     result(false, 'no JPEGs in spike/fixtures/ — see the README there');

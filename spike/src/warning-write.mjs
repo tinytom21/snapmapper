@@ -25,6 +25,7 @@ import {
   buildClearLocationTags,
   buildGeotagTags,
   buildHeaderStub,
+  buildJpegPlaceTags,
   buildPlaceTags,
   collectWarnings,
   createRunnerBackend,
@@ -277,23 +278,56 @@ section('(d) Real photographs from other cameras');
   }
 }
 
-section('(e) A non-ASCII place name');
+section('(e) Place names IPTC finds difficult');
 {
-  const place = buildPlaceTags({ city: 'Zürich — Höngg 東京', country: 'Côte d’Ivoire' });
-  const xmp = { ...TAGS, ...Object.fromEntries(Object.entries(place).filter(([tag]) => !tag.startsWith('IPTC:'))) };
-  const before = await writeMetadataSpliced(wrapper, first, 'x.jpg', xmp);
-  const after = await writeMetadataSpliced(runner, first, 'x.jpg', xmp);
-  check(same(before.bytes, after.bytes), 'XMP names: identical to the wrapper path');
-  const read = await nativeTags(after.bytes);
-  check(read['XMP:City'] === 'Zürich — Höngg 東京', `native ExifTool reads ${read['XMP:City']}`);
+  const CITY = 'Zürich — Höngg 東京';
+  const COUNTRY = 'Côte d’Ivoire';
+  const place = { city: CITY, country: COUNTRY };
+  const name = async (bytes, where) => {
+    const tags = { ...TAGS, ...await buildJpegPlaceTags(wrapper, bytes, 'x.jpg', where) };
+    return writeMetadataSpliced(runner, bytes, 'x.jpg', tags);
+  };
+  /** A copy captioned by native ExifTool, standing for one another program wrote. */
+  const captioned = async (...args) => {
+    const file = path.join(temp, 'captioned.jpg');
+    await writeFile(file, first);
+    await run(exifToolPath(), ['-overwrite_original', ...args,
+      '-IPTC:Caption-Abstract=Café crème', '-IPTC:Keywords=été', '-IPTC:City=Old', file]);
+    return new Uint8Array(await readFile(file));
+  };
+  // `-G0:4` numbers copies by tag name across groups, so beside `XMP:City` this may be a "copy".
+  const iptcCity = (tags) => Object.entries(tags).find(([key]) => /^IPTC:(Copy\d+:)?City$/.test(key))?.[1];
+  const captions = (tags) => tags['IPTC:Caption-Abstract'] === 'Café crème' && tags['IPTC:Keywords'] === 'été';
 
-  // The IPTC half is refused, by both paths alike: this ExifTool build has no Latin charset
-  // table. Not new, and not fixed here; pinned so that a change in it is noticed.
-  for (const [label, backend] of [['wrapper', wrapper], ['runner', runner]]) {
-    const message = await writeMetadataSpliced(backend, first, 'x.jpg', { ...TAGS, ...place })
-      .then(() => 'saved', (error) => error.message);
-    check(/Missing charset Latin/.test(message), `IPTC names, ${label}: refused (Missing charset Latin)`);
-  }
+  // Why the tags are not simply handed over: this ExifTool build has no Latin charset table.
+  const naive = await writeMetadataSpliced(runner, first, 'x.jpg', buildPlaceTags(place))
+    .then(() => 'saved', (error) => error.message);
+  check(/Missing charset Latin/.test(naive), 'undeclared, ExifTool still refuses them');
+
+  const plain = await name(first, place);
+  let tags = await nativeTags(plain.bytes);
+  check(iptcCity(tags) === CITY && tags['XMP:City'] === CITY, `no captions: IPTC and XMP both read ${iptcCity(tags)}`);
+  check(tags['IPTC:Country-PrimaryLocationName'] === COUNTRY, `and ${tags['IPTC:Country-PrimaryLocationName']}`);
+  check(same(scan(plain.bytes), scan(first)) && located(tags), 'picture identical, location right');
+  check(verifyWrittenLocation(await readBack(plain.bytes), WHERE).ok, 'the save check passes');
+
+  const latin = await captioned();
+  check(iptcCity(await nativeTags(latin)) === 'Old', 'a captioned copy starts with another city in IPTC');
+  tags = await nativeTags((await name(latin, place)).bytes);
+  check(captions(tags), `Latin captions survive: ${tags['IPTC:Caption-Abstract']}`);
+  check(tags['XMP:City'] === CITY && iptcCity(tags) === undefined, 'the name is in XMP, and no old city contradicts it');
+
+  // The control: declaring UTF-8 regardless is the obvious fix, and this is what it does.
+  tags = await nativeTags((await writeMetadataSpliced(runner, latin, 'x.jpg',
+    { ...buildPlaceTags(place), 'IPTC:CodedCharacterSet': 'UTF8' })).bytes);
+  check(!captions(tags), `declaring UTF-8 regardless would have given: ${tags['IPTC:Caption-Abstract']}`);
+
+  tags = await nativeTags((await name(await captioned('-IPTC:CodedCharacterSet=UTF8'), place)).bytes);
+  check(captions(tags) && iptcCity(tags) === CITY, 'UTF-8 captions survive, with the name beside them');
+
+  const long = 'Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogoch';
+  tags = await nativeTags((await name(first, { city: long })).bytes);
+  check(tags['XMP:City'] === long && iptcCity(tags) === undefined, 'a name too long for IPTC is whole in XMP');
 }
 
 await rm(temp, { recursive: true, force: true });

@@ -1364,7 +1364,7 @@ Two details that are easy to undo by accident:
 `@uswriting/exiftool` throws the output away over *any* stderr, even at exit code 0, so files
 ExifTool had merely repaired could not be saved. `runner-backend.ts` writes JPEGs through the batch
 runner, which hands back the bytes, the stderr and the exit code together; clean files come out
-byte-identical to the wrapper's. `npm run warnings --workspace spike` — 50 checks.
+byte-identical to the wrapper's. `npm run warnings --workspace spike` — 57 checks.
 
 - **Exactly two messages are excused outright**: `Entries in X were out of sequence. Fixed.` and
   `Fixed incorrect URI for xmlns:`. Anything unrecognised is still fatal. Never use `-m` instead:
@@ -1380,8 +1380,13 @@ byte-identical to the wrapper's. `npm run warnings --workspace spike` — 50 che
   every camera, and its price: if such notes hold offsets from the start of the file, they go stale
   with no warning.
 - **Still refused, deliberately:** a truncated `PreviewIFD` and a damaged thumbnail.
-- **Known bug: a non-ASCII place name cannot be saved into a JPEG.** The IPTC half raises
-  `Missing charset Latin` in the WASM build. Sidecars are XMP only and are unaffected.
+- **Accented place names need IPTC declared as UTF-8, and never blindly** (`iptc.ts`). This WASM
+  build has no Latin charset table, so an undeclared accented name raises `Missing charset Latin`.
+  Declaring UTF-8 makes ExifTool convert the captions already there, and without that table it
+  destroys them: `Café crème` became `Caf? cr?me`, exit 0, no warning. So the raw block is read
+  first. If it holds undeclared accented text, the name goes to XMP only and its IPTC field is
+  cleared, so an old one cannot contradict it. The same applies to names over IPTC's byte limits
+  (32, or 64 for a country), which used to refuse the save.
 
 A failure is reported as *written but not verified*, not as a plain failure — the bytes are on
 disk, and implying otherwise would be worse than saying nothing.

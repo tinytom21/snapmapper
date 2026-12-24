@@ -17,7 +17,7 @@ import {
   buildClearLocationTags,
   buildClearPlaceTags,
   buildGeotagTags,
-  buildPlaceTags,
+  buildJpegPlaceTags,
   buildClearSidecarLocationTags,
   buildClearSidecarPlaceTags,
   buildSidecarPlaceTags,
@@ -222,7 +222,9 @@ async function writeOne(
   }
 
   if (place !== undefined) {
-    Object.assign(tags, place === null ? buildClearPlaceTags() : buildPlaceTags(place));
+    Object.assign(tags, place === null
+      ? buildClearPlaceTags()
+      : await buildJpegPlaceTags(backend, original, entry.ref.name, place));
   }
 
   // Through the runner when there is one, because the wrapper discards a good file over any
